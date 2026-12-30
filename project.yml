@@ -1,0 +1,45 @@
+name: Wassel
+options:
+  bundleIdPrefix: com.wassel
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+targets:
+  Wassel:
+    type: application
+    platform: iOS
+    sources:
+      - path: native_main.m
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: واصل
+        UIBackgroundModes: [audio]
+        NSMicrophoneUsageDescription: واصل بيستخدم المايك عشان تتكلم في المكالمة من الآيفون.
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wassel.native
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: NO
+  WasselUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: WasselUITests.m
+    dependencies:
+      - target: Wassel
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wassel.native.uitests
+        TEST_TARGET_NAME: Wassel
+schemes:
+  Wassel:
+    build:
+      targets:
+        Wassel: all
+        WasselUITests: [test]
+    test:
+      targets:
+        - WasselUITests
