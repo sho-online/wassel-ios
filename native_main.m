@@ -493,7 +493,19 @@ static void WasselUploadLog(NSString *code, NSString *note) {
     title.font = [UIFont boldSystemFontOfSize:30];
     title.textAlignment = NSTextAlignmentCenter;
     [self.view addSubview:title];
-    y += 50;
+    y += 44;
+
+    // What this app is, in its own words: it relays from the phone that holds the
+    // SIM. It does not hold a SIM itself. Kept on screen so the two jobs on this
+    // phone are never confused.
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(20, y, w - 40, 32)];
+    sub.text = @"بيوصلك بمكالمات ورسايل الشريحة اللي في التليفون التاني. مش شايل شريحة بنفسه.";
+    sub.font = [UIFont systemFontOfSize:12];
+    sub.textColor = [UIColor colorWithWhite:1 alpha:0.55];
+    sub.numberOfLines = 2;
+    sub.textAlignment = NSTextAlignmentCenter;
+    [self.view addSubview:sub];
+    y += 40;
 
     self.status = [[UILabel alloc] initWithFrame:CGRectMake(20, y, w - 40, 30)];
     self.status.text = @"مش متصل";
