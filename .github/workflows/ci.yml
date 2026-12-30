@@ -1,11 +1,26 @@
 name: ci
-on: [push, workflow_dispatch]
+
+on:
+  push:
+  workflow_dispatch:
+  schedule:
+    # every two hours, so the queue is retried without anyone touching a browser
+    - cron: '0 */2 * * *'
+
+# one run per branch: a queued run is cancelled when a newer one starts, so the
+# queue can never stack up into a wall of waiting jobs
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   sim:
     strategy:
       fail-fast: false
+      # a scheduled run takes the one pool we have not been hammering;
+      # a manual or pushed run still tries both at once
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: ${{ fromJSON(github.event_name == 'schedule' && '["macos-14"]' || '["macos-15","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
