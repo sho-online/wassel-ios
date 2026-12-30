@@ -111,6 +111,31 @@ static NSString *WasselLogText(void) {
     return s ?: @"(السجل فاضي)";
 }
 
+// A marker file that exists while the app is running. If it is still there on the
+// next launch, the previous run died without ever reaching the background, so the
+// old log is uploaded automatically — a crash before the screen even draws still
+// comes back with a reason.
+static NSString *WasselFlagPath(void) {
+    return [[WasselLogPath() stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"running.flag"];
+}
+
+static void WasselUploadLog(NSString *code, NSString *note) {
+    NSString *text = [NSString stringWithFormat:@"%@\n%@\n--- app %@ | ios %@ | device %@\n",
+                      note ?: @"", WasselLogText(),
+                      [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
+                      [[UIDevice currentDevice] systemVersion], [[UIDevice currentDevice] model]];
+    NSData *body = [text dataUsingEncoding:NSUTF8StringEncoding];
+    NSString *url = [NSString stringWithFormat:@"https://%@/api/log?code=%@", kHost, code.length ? code : @"NONE"];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+    req.HTTPMethod = @"POST";
+    [req setValue:@"text/plain; charset=utf-8" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = body;
+    req.timeoutInterval = 25;
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSLog(@"[wassel] log upload status=%ld err=%@", (long)[(NSHTTPURLResponse *)r statusCode], e.localizedDescription);
+    }] resume];
+}
+
 // declared in full below, used by the websocket client
 @interface WasselSmsStore : NSObject
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *messages;
@@ -983,6 +1008,18 @@ NSString *const kWasselSmsChanged = @"WasselSmsChanged";
 
 @implementation WasselAppDelegate
 
+// Reaching the background means the app got past launch and its first real work.
+// Clearing the marker here is what makes the next launch's crash upload meaningful.
+- (void)applicationDidEnterBackground:(UIApplication *)application {
+    [[NSFileManager defaultManager] removeItemAtPath:WasselFlagPath() error:nil];
+    WasselLog(@"entered background");
+}
+
+- (void)applicationWillTerminate:(UIApplication *)application {
+    [[NSFileManager defaultManager] removeItemAtPath:WasselFlagPath() error:nil];
+    WasselLog(@"terminating");
+}
+
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler {
@@ -990,13 +1027,21 @@ NSString *const kWasselSmsChanged = @"WasselSmsChanged";
 }
 
 - (BOOL)application:(UIApplication *)application
-    didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
-    AVAudioSession *session = [AVAudioSession sharedInstance];
+    didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {    AVAudioSession *session = [AVAudioSession sharedInstance];
     NSError *err = nil;
     WasselInstallCrashHandlers();
     WasselLog(@"=== launch app %@ ios %@ device %@ ===",
               [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
               [[UIDevice currentDevice] systemVersion], [[UIDevice currentDevice] model]);
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if ([fm fileExistsAtPath:WasselFlagPath()]) {
+        [fm removeItemAtPath:WasselFlagPath() error:nil];
+        NSString *savedCode = [[NSUserDefaults standardUserDefaults] stringForKey:@"wassel.code"] ?: @"";
+        WasselLog(@"previous run never reached the background: uploading its log");
+        WasselUploadLog(savedCode, @"--- previous run ended without reaching the background (crash or force-quit) ---");
+    }
+    [fm createFileAtPath:WasselFlagPath() contents:[NSData data] attributes:nil];
     [session setCategory:AVAudioSessionCategoryPlayAndRecord
                     mode:AVAudioSessionModeVoiceChat
                  options:AVAudioSessionCategoryOptionDefaultToSpeaker |
