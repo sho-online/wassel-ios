@@ -468,13 +468,21 @@ static void WasselUploadLog(NSString *code, NSString *note) {
     self.view.backgroundColor = [UIColor colorWithRed:0.04 green:0.07 blue:0.13 alpha:1];
     [self buildUI];
 
-    CXProviderConfiguration *config = [[CXProviderConfiguration alloc] initWithLocalizedName:@"واصل"];
-    config.supportsVideo = NO;
-    config.maximumCallGroups = 1;
-    config.maximumCallsPerCallGroup = 1;
-    self.provider = [[CXProvider alloc] initWithConfiguration:config];
-    [self.provider setDelegate:self queue:dispatch_get_main_queue()];
-    self.callController = [[CXCallController alloc] init];
+    // CallKit is a convenience here, not the product: if it throws on a given
+    // iOS build, the app must still open and show calls and messages.
+    @try {
+        CXProviderConfiguration *config = [[CXProviderConfiguration alloc] initWithLocalizedName:@"واصل"];
+        config.supportsVideo = NO;
+        config.maximumCallGroups = 1;
+        config.maximumCallsPerCallGroup = 1;
+        self.provider = [[CXProvider alloc] initWithConfiguration:config];
+        [self.provider setDelegate:self queue:dispatch_get_main_queue()];
+        self.callController = [[CXCallController alloc] init];
+        WasselLog(@"CallKit ready");
+    } @catch (NSException *e) {
+        WasselLog(@"CallKit failed to start: %@ %@", e.name, e.reason);
+        self.status.text = @"المكالمات مش هتظهر على شاشة القفل، بس الرسايل شغالة";
+    }
 
     NSString *saved = [[NSUserDefaults standardUserDefaults] stringForKey:@"wassel.code"];
     if (saved.length) {
@@ -1054,16 +1062,23 @@ NSString *const kWasselSmsChanged = @"WasselSmsChanged";
         WasselUploadLog(savedCode, @"--- previous run ended without reaching the background (crash or force-quit) ---");
     }
     [fm createFileAtPath:WasselFlagPath() contents:[NSData data] attributes:nil];
-    [session setCategory:AVAudioSessionCategoryPlayAndRecord
-                    mode:AVAudioSessionModeVoiceChat
-                 options:AVAudioSessionCategoryOptionDefaultToSpeaker |
-                         AVAudioSessionCategoryOptionAllowBluetooth
-                   error:&err];
-    [session setActive:YES error:&err];
-    if (session.recordPermission == AVAudioSessionRecordPermissionUndetermined) {
-        [session requestRecordPermission:^(BOOL granted) {
-            WasselLog(@"mic permission granted=%d", granted);
-        }];
+    @try {
+        NSError *audioErr = nil;
+        [session setCategory:AVAudioSessionCategoryPlayAndRecord
+                        mode:AVAudioSessionModeVoiceChat
+                     options:AVAudioSessionCategoryOptionDefaultToSpeaker |
+                             AVAudioSessionCategoryOptionAllowBluetooth
+                       error:&audioErr];
+        if (audioErr) WasselLog(@"audio session category failed: %@", audioErr.localizedDescription);
+        [session setActive:YES error:&audioErr];
+        if (audioErr) WasselLog(@"audio session activate failed: %@", audioErr.localizedDescription);
+        if (session.recordPermission == AVAudioSessionRecordPermissionUndetermined) {
+            [session requestRecordPermission:^(BOOL granted) {
+                WasselLog(@"mic permission granted=%d", granted);
+            }];
+        }
+    } @catch (NSException *e) {
+        WasselLog(@"audio session threw: %@ %@", e.name, e.reason);
     }
 
     [UNUserNotificationCenter currentNotificationCenter].delegate = self;
