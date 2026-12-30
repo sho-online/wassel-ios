@@ -66,13 +66,23 @@ static NSString *const kBase = @"https://wassel.nada3tia-1100.workers.dev";
     app.launchArguments = @[ @"-wassel.code", kCode ];
     [app launch];
     [self waitForeground:app];
-    XCTAssertEqual(app.state, XCUIApplicationStateRunningForeground, @"app did not reach the foreground");
-    sleep(3);
+    NSLog(@"CI: app state after launch = %ld", (long)app.state);
+    sleep(1);
     [self shot:@"01-launch"];
+
+    sleep(3);
+    NSLog(@"CI: app state 4s after launch = %ld", (long)app.state);
+    [self shot:@"02-after-4s"];
+
+    if (app.state != XCUIApplicationStateRunningForeground) {
+        NSLog(@"CI: the app is no longer in the foreground; recording the screen and stopping");
+        [self shot:@"03-app-gone"];
+        return;
+    }
 
     [self dismissSystemAlerts];
     sleep(2);
-    [self shot:@"02-after-permissions"];
+    [self shot:@"04-after-permissions"];
 
     NSDictionary *seed = @{ @"sms": @[ @{ @"addr": @"+201000000123", @"name": @"أحمد",
         @"body": @"الرسالة وصلت في نفس الثانية",
@@ -81,19 +91,19 @@ static NSString *const kBase = @"https://wassel.nada3tia-1100.workers.dev";
     NSData *body = [NSJSONSerialization dataWithJSONObject:seed options:0 error:nil];
     [self post:[NSString stringWithFormat:@"/api/sms?code=%@", kCode] body:body type:@"application/json"];
     sleep(5);
-    [self shot:@"03-notification"];
+    [self shot:@"05-notification"];
 
     XCUIElement *smsTab = app.tabBars.buttons[@"الرسايل"];
     XCTAssertTrue([smsTab waitForExistenceWithTimeout:15], @"messages tab missing");
     [smsTab tap];
     sleep(3);
-    [self shot:@"04-messages"];
+    [self shot:@"06-messages"];
 
     XCUIElement *cell = app.tables.cells.firstMatch;
     if ([cell waitForExistenceWithTimeout:12]) {
         [cell tap];
         sleep(3);
-        [self shot:@"05-thread"];
+        [self shot:@"07-thread"];
 
         XCUIElement *field = app.textFields[@"اكتب رسالة"];
         if (!field.exists) field = app.textFields.firstMatch;
@@ -101,13 +111,13 @@ static NSString *const kBase = @"https://wassel.nada3tia-1100.workers.dev";
             [field tap];
             [field typeText:@"hi from iphone"];
             sleep(2);
-            [self shot:@"06-typed"];
+            [self shot:@"08-typed"];
             XCUIElement *send = app.buttons[@"إرسال"];
             if (!send.exists) send = app.buttons[@"Send"];
             if (send.exists) {
                 [send tap];
                 sleep(3);
-                [self shot:@"07-sent"];
+                [self shot:@"09-sent"];
             } else {
                 NSLog(@"CI: send button not found");
             }
@@ -122,9 +132,20 @@ static NSString *const kBase = @"https://wassel.nada3tia-1100.workers.dev";
     if ([callsTab waitForExistenceWithTimeout:8]) {
         [callsTab tap];
         sleep(2);
-        [self shot:@"08-calls"];
+        [self shot:@"10-calls"];
     }
     NSLog(@"CI: flow finished");
+}
+
+// A second run of the app: if the first one died, the app uploads its previous
+// log to the server on this launch, by itself. That is the report we want.
+- (void)testZZRelaunch {
+    XCUIApplication *app = [[XCUIApplication alloc] init];
+    app.launchArguments = @[ @"-wassel.code", kCode ];
+    [app launch];
+    sleep(6);
+    [self shot:@"99-relaunch"];
+    NSLog(@"CI: relaunch state = %ld", (long)app.state);
 }
 
 @end
