@@ -13,8 +13,103 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CallKit/CallKit.h>
 #import <UserNotifications/UserNotifications.h>
+#import <execinfo.h>
+#import <signal.h>
+#import <fcntl.h>
+#import <unistd.h>
 
 static NSString *const kHost = @"wassel.nada3tia-1100.workers.dev";
+
+// ---------------------------------------------------------------- log & crash
+// Everything that goes wrong is written to Documents/wassel.log, and a crash
+// appends its signal and backtrace there before the app dies. One button on the
+// main screen uploads that file, so a bad first run comes back with a reason
+// instead of silence.
+
+static int gLogFd = -1;
+static NSString *gLogPath = nil;
+
+static NSString *WasselLogPath(void) {
+    if (gLogPath) return gLogPath;
+    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    if (!docs) docs = NSTemporaryDirectory();
+    gLogPath = [docs stringByAppendingPathComponent:@"wassel.log"];
+    return gLogPath;
+}
+
+static void WasselLogv(NSString *fmt, va_list ap) {
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    NSLog(@"[wassel] %@", msg);
+    NSString *path = WasselLogPath();
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+    if (attrs && [attrs fileSize] > 200 * 1024) [fm removeItemAtPath:path error:nil];
+    if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!fh) return;
+    NSDateFormatter *f = [[NSDateFormatter alloc] init];
+    f.dateFormat = @"HH:mm:ss.SSS";
+    NSString *line = [NSString stringWithFormat:@"%@ %@\n", [f stringFromDate:[NSDate date]], msg];
+    [fh seekToEndOfFile];
+    [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+    [fh closeFile];
+}
+
+static void WasselLog(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    WasselLogv(fmt, ap);
+    va_end(ap);
+}
+
+static void WasselCrashSignal(int sig) {
+    const char *name = "?";
+    switch (sig) {
+        case SIGABRT: name = "SIGABRT"; break;
+        case SIGSEGV: name = "SIGSEGV"; break;
+        case SIGBUS:  name = "SIGBUS"; break;
+        case SIGILL:  name = "SIGILL"; break;
+        case SIGFPE:  name = "SIGFPE"; break;
+        case SIGPIPE: name = "SIGPIPE"; break;
+        case SIGTRAP: name = "SIGTRAP"; break;
+        default: break;
+    }
+    if (gLogFd >= 0) {
+        char buf[160];
+        int n = snprintf(buf, sizeof buf, "\n*** CRASH %d %s ***\n", sig, name);
+        if (n > 0) write(gLogFd, buf, (size_t)n);
+        void *frames[64];
+        int count = backtrace(frames, 64);
+        if (count > 0) backtrace_symbols_fd(frames, count, gLogFd);
+        write(gLogFd, "*** END CRASH ***\n", 19);
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void WasselExceptionHandler(NSException *e) {
+    if (gLogFd < 0) return;
+    NSString *s = [NSString stringWithFormat:@"\n*** EXCEPTION %@: %@\n%@\n*** END EXCEPTION ***\n",
+                   e.name, e.reason,
+                   [[e callStackSymbols] componentsJoinedByString:@"\n"]];
+    NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
+    if (d.length) write(gLogFd, d.bytes, d.length);
+}
+
+static void WasselInstallCrashHandlers(void) {
+    NSString *path = WasselLogPath();
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
+    if (gLogFd < 0) gLogFd = open([path fileSystemRepresentation], O_WRONLY | O_APPEND | O_CREAT, 0644);
+    NSSetUncaughtExceptionHandler(&WasselExceptionHandler);
+    int sigs[] = { SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGPIPE, SIGTRAP };
+    for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) signal(sigs[i], WasselCrashSignal);
+}
+
+static NSString *WasselLogText(void) {
+    NSString *s = [NSString stringWithContentsOfFile:WasselLogPath() encoding:NSUTF8StringEncoding error:nil];
+    return s ?: @"(السجل فاضي)";
+}
 
 // declared in full below, used by the websocket client
 @interface WasselSmsStore : NSObject
@@ -229,6 +324,7 @@ static NSString *const kHost = @"wassel.nada3tia-1100.workers.dev";
 - (void)connect {
     if (self.task) return;
     NSString *url = [NSString stringWithFormat:@"wss://%@/api/ws?code=%@&role=phone", kHost, self.code];
+    WasselLog(@"connect code=%@ url=%@", self.code, url);
     self.task = [self.session webSocketTaskWithURL:[NSURL URLWithString:url]];
     [self.task resume];
     [self receiveLoop];
@@ -240,7 +336,8 @@ static NSString *const kHost = @"wassel.nada3tia-1100.workers.dev";
     [self.task receiveMessageWithCompletionHandler:^(NSURLSessionWebSocketMessage *message, NSError *error) {
         if (error) {
             weakSelf.connected = NO;
-            if (weakSelf.onStatus) weakSelf.onStatus(@"الاتصال اتقطع");
+            WasselLog(@"ws error code=%ld %@", (long)error.code, error.localizedDescription);
+            if (weakSelf.onStatus) weakSelf.onStatus(@"مش قادر أوصل بالسيرفر. اتأكد إن النت شغال وجرب تاني");
             weakSelf.task = nil;
             return;
         }
@@ -313,7 +410,8 @@ static NSString *const kHost = @"wassel.nada3tia-1100.workers.dev";
            reason:(NSData *)reason {
     self.connected = NO;
     self.task = nil;
-    if (self.onStatus) self.onStatus(@"الاتصال اتقفل");
+    WasselLog(@"ws closed code=%ld", (long)closeCode);
+    if (self.onStatus) self.onStatus(@"الاتصال اتقفل. دوس اتصل بالسيرفر تاني");
 }
 
 @end
@@ -328,6 +426,7 @@ static NSString *const kHost = @"wassel.nada3tia-1100.workers.dev";
 @property (nonatomic, strong) UILabel *status;
 @property (nonatomic, strong) UITextField *codeField;
 @property (nonatomic, strong) UIButton *connectButton;
+@property (nonatomic, strong) UIButton *logButton;
 @property (nonatomic, strong) UIButton *answerButton;
 @property (nonatomic, strong) UIButton *hangupButton;
 @property (nonatomic, strong) UIButton *muteButton;
@@ -414,6 +513,12 @@ static NSString *const kHost = @"wassel.nada3tia-1100.workers.dev";
     self.muteButton = [self button:@"كتم المايك" y:y color:[UIColor colorWithWhite:1 alpha:0.12]];
     self.muteButton.frame = CGRectMake(20, y, w - 40, 52);
     [self.muteButton addTarget:self action:@selector(toggleMute:) forControlEvents:UIControlEventTouchUpInside];
+    y += 66;
+
+    self.logButton = [self button:@"مشكلة؟ ابعت السجل" y:y color:[UIColor colorWithWhite:1 alpha:0.08]];
+    self.logButton.frame = CGRectMake(20, y, w - 40, 44);
+    self.logButton.titleLabel.font = [UIFont systemFontOfSize:15];
+    [self.logButton addTarget:self action:@selector(sendLog:) forControlEvents:UIControlEventTouchUpInside];
 }
 
 - (UIButton *)button:(NSString *)title y:(CGFloat)y color:(UIColor *)color {
@@ -430,7 +535,8 @@ static NSString *const kHost = @"wassel.nada3tia-1100.workers.dev";
 - (void)connect:(id)sender {
     NSString *code = [self.codeField.text uppercaseString];
     if (code.length < 3) {
-        self.status.text = @"اكتب الكود الأول";
+        self.status.text = @"اكتب الكود الأول (3 حروف على الأقل)";
+        WasselLog(@"connect refused: code too short (%lu)", (unsigned long)code.length);
         return;
     }
     [[NSUserDefaults standardUserDefaults] setObject:code forKey:@"wassel.code"];
@@ -446,6 +552,45 @@ static NSString *const kHost = @"wassel.nada3tia-1100.workers.dev";
     };
     [self.client connect];
     self.status.text = @"بوصّل...";
+}
+
+- (void)shareLog {
+    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[ WasselLogText() ] applicationActivities:nil];
+    [self presentViewController:vc animated:YES completion:nil];
+}
+
+- (void)sendLog:(id)sender {
+    NSString *code = [self.codeField.text uppercaseString];
+    if (code.length < 3) code = [[NSUserDefaults standardUserDefaults] stringForKey:@"wassel.code"] ?: @"";
+    NSString *info = [NSString stringWithFormat:@"\n--- app %@ | ios %@ | device %@\n",
+                      [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
+                      [[UIDevice currentDevice] systemVersion],
+                      [[UIDevice currentDevice] model]];
+    NSData *body = [[WasselLogText() stringByAppendingString:info] dataUsingEncoding:NSUTF8StringEncoding];
+    NSString *url = [NSString stringWithFormat:@"https://%@/api/log?code=%@", kHost, code];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+    req.HTTPMethod = @"POST";
+    [req setValue:@"text/plain; charset=utf-8" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = body;
+    req.timeoutInterval = 20;
+    self.logButton.enabled = NO;
+    [self.logButton setTitle:@"بابعت السجل..." forState:UIControlStateNormal];
+    WasselLog(@"sending log (%lu bytes)", (unsigned long)body.length);
+    __weak typeof(self) weakSelf = self;
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSInteger status = [(NSHTTPURLResponse *)r statusCode];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self2 = weakSelf;
+            if (!self2) return;
+            self2.logButton.enabled = YES;
+            if (e || status != 200) {
+                [self2.logButton setTitle:@"مش قادر يبعته، هنشرلك السجل" forState:UIControlStateNormal];
+                [self2 shareLog];
+            } else {
+                [self2.logButton setTitle:@"وصلني السجل، شكرًا" forState:UIControlStateNormal];
+            }
+        });
+    }] resume];
 }
 
 - (void)handleEvent:(NSDictionary *)event {
@@ -556,7 +701,7 @@ NSString *const kWasselSmsChanged = @"WasselSmsChanged";
     UNUserNotificationCenter *c = [UNUserNotificationCenter currentNotificationCenter];
     [c requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
                     completionHandler:^(BOOL granted, NSError *error) {
-        NSLog(@"Wassel: notifications granted=%d err=%@", granted, error);
+        WasselLog(@"notification permission granted=%d err=%@", granted, error.localizedDescription);
     }];
 }
 
@@ -848,6 +993,10 @@ NSString *const kWasselSmsChanged = @"WasselSmsChanged";
     didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     AVAudioSession *session = [AVAudioSession sharedInstance];
     NSError *err = nil;
+    WasselInstallCrashHandlers();
+    WasselLog(@"=== launch app %@ ios %@ device %@ ===",
+              [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
+              [[UIDevice currentDevice] systemVersion], [[UIDevice currentDevice] model]);
     [session setCategory:AVAudioSessionCategoryPlayAndRecord
                     mode:AVAudioSessionModeVoiceChat
                  options:AVAudioSessionCategoryOptionDefaultToSpeaker |
@@ -856,7 +1005,7 @@ NSString *const kWasselSmsChanged = @"WasselSmsChanged";
     [session setActive:YES error:&err];
     if (session.recordPermission == AVAudioSessionRecordPermissionUndetermined) {
         [session requestRecordPermission:^(BOOL granted) {
-            NSLog(@"Wassel: mic permission at launch granted=%d", granted);
+            WasselLog(@"mic permission granted=%d", granted);
         }];
     }
 
